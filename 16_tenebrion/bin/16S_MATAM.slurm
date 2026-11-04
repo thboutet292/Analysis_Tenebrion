@@ -26,7 +26,7 @@
 set -uo pipefail
 
 echo "====================================================================="
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] [INIT] DÉMARRAGE DU RUN PRODUCTION MATAM PE"
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [INIT] STARTING MATAM PRODUCTION RUN"
 echo "====================================================================="
 
 module purge
@@ -36,20 +36,20 @@ eval "$(conda shell.bash hook)"
 conda activate /home/thboutet/projets/16_tenebrion/resources/env_salmon
 
 PROJECT_DIR="/home/thboutet/projets/16_tenebrion"
-OUT_BASE="${PROJECT_DIR}/results/MATAM_PE_FINAL"
+OUT_BASE="${PROJECT_DIR}/results/MATAM_FINAL"
 CONTAINERS_DIR="${PROJECT_DIR}/containers"
 MATAM_SIF="${CONTAINERS_DIR}/matam_1.6.1--hdcf5f25_1.sif"
 SINGULARITY="/usr/bin/singularity"
 THREADS="${SLURM_CPUS_PER_TASK}"
 
-# Paramètres S3
+# S3 parameters
 S3_REMOTE="s3_uca"
 S3_BUCKET="lmge-tenebrion"
 S3_DB_PATH="${S3_REMOTE}:${S3_BUCKET}/resources/matam_db_138_2_official"
 DB_PREFIX_NAME="SILVA_138.2_SSURef_NR99_tax_silva_NR95"
 
 # =====================================================================
-# 1. GESTION DU SCRATCH ET DÉCOUVERTE DYNAMIQUE SUR S3
+# 1. SCRATCH MANAGEMENT AND DYNAMIC DISCOVERY ON S3
 # =====================================================================
 JOB_SCRATCH="/storage/scratch/${USER}/matam_pe_${SLURM_JOB_ID}"
 WORKDIR="${JOB_SCRATCH}/work"
@@ -61,32 +61,32 @@ export TMPDIR="${TMP_WORK}"
 export SINGULARITY_TMPDIR="${TMP_WORK}"
 
 cleanup() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [CLEANUP] Suppression du scratch..."
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [CLEANUP] Removing scratch..."
     rm -rf "${JOB_SCRATCH}" 2>/dev/null || true
 }
 trap cleanup EXIT
 
-# Récupération de la liste des fichiers R1 depuis le bucket S3
-echo "Recherche des fichiers sur S3..."
+# Retrieve the list of R1 files from the S3 bucket
+echo "Searching for files on S3..."
 FILES=($(rclone lsf "${S3_REMOTE}:${S3_BUCKET}/16s_bruts/" | grep '_R1.fastq.gz' | sort))
 CURRENT_R1_NAME=${FILES[$SLURM_ARRAY_TASK_ID]}
 SAMPLE=$(basename "${CURRENT_R1_NAME}" "_R1.fastq.gz")
 CURRENT_R2_NAME="${SAMPLE}_R2.fastq.gz"
 
-echo "Échantillon sélectionné pour le run PE : ${SAMPLE}"
+echo "Sample selected for the PE run: ${SAMPLE}"
 
 OUT_DIR="${OUT_BASE}/${SAMPLE}"
 mkdir -p "${OUT_DIR}" "log"
 
-# Rapatriement des données (Fichiers FastQ bruts + Base MATAM)
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] Rapatriement des fastq depuis S3..."
+# Data retrieval (raw FastQ files + MATAM database)
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] Retrieving fastq files from S3..."
 rclone copy "${S3_REMOTE}:${S3_BUCKET}/16s_bruts/${CURRENT_R1_NAME}" "${WORKDIR}/"
 rclone copy "${S3_REMOTE}:${S3_BUCKET}/16s_bruts/${CURRENT_R2_NAME}" "${WORKDIR}/"
 
 CURRENT_R1="${WORKDIR}/${CURRENT_R1_NAME}"
 CURRENT_R2="${WORKDIR}/${CURRENT_R2_NAME}"
 
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] Rapatriement de SILVA 138.2 depuis S3..."
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] Retrieving SILVA 138.2 from S3..."
 rclone copy "${S3_DB_PATH}" "${LOCAL_DB_DIR}" -P --transfers=4
 
 matam_exec() {
@@ -97,10 +97,10 @@ matam_exec() {
 }
 
 # =====================================================================
-# 2. NETTOYAGE PYTHON (COMPLET)
+# 2. PYTHON CLEANING (FULL)
 # =====================================================================
 echo "---------------------------------------------------------------------"
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ÉTAPE 1] Nettoyage complet des reads..."
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [STEP 1] Full read cleaning..."
 
 PY_CLIP="${WORKDIR}/clip_fastq_pe.py"
 cat > "${PY_CLIP}" <<'PY'
@@ -111,7 +111,7 @@ CLIP_LEN = 15
 CAP = 74
 MIN_Q = 34
 
-# Lecture exhaustive : traitement de l'ensemble du fichier
+# Exhaustive reading: the whole file is processed
 with gzip.open(in_r1, "rt") as f1, gzip.open(in_r2, "rt") as f2, \
      open(out_r1, "w") as o1, open(out_r2, "w") as o2, open(out_inter, "w") as oi:
     while True:
@@ -132,24 +132,24 @@ with gzip.open(in_r1, "rt") as f1, gzip.open(in_r2, "rt") as f2, \
             oi.write(f"{h2.rstrip()}\n{s2_cut}\n{p2.rstrip()}\n{q2_fix}\n")
 PY
 
-# Définition des chemins VUS DEPUIS LE CONTENEUR pour les fichiers d'entrée
+# Define paths AS SEEN FROM INSIDE THE CONTAINER for the input files
 CURRENT_R1_CONT="/work/${CURRENT_R1_NAME}"
 CURRENT_R2_CONT="/work/${CURRENT_R2_NAME}"
 
-# Définition des chemins VUS DEPUIS LE CONTENEUR pour les fichiers de sortie
+# Define paths AS SEEN FROM INSIDE THE CONTAINER for the output files
 CLIPPED_R1_CONT="/work/${SAMPLE}_clipped_R1.fastq" 
 CLIPPED_R2_CONT="/work/${SAMPLE}_clipped_R2.fastq" 
 CLIPPED_INTER_CONT="/work/${SAMPLE}_clipped_interleaved.fastq"
 
-# On passe EXCLUSIVEMENT les chemins du conteneur au script Python
+# ONLY the container paths are passed to the Python script
 matam_exec "python /work/clip_fastq_pe.py '${CURRENT_R1_CONT}' '${CURRENT_R2_CONT}' '${CLIPPED_R1_CONT}' '${CLIPPED_R2_CONT}' '${CLIPPED_INTER_CONT}'" \
-    || { echo "ERREUR: échec du nettoyage Python" >&2; exit 1; }
+    || { echo "ERROR: Python cleaning failed" >&2; exit 1; }
 
 # =====================================================================
-# 3. ASSEMBLAGE MATAM
+# 3. MATAM ASSEMBLY
 # =====================================================================
 echo "---------------------------------------------------------------------"
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ÉTAPE 2] Assemblage MATAM Paired-End..."
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [STEP 2] MATAM Paired-End assembly..."
 
 MATAM_CONT_OUT="/work/02_matam"
 MATAM_SCRATCH_OUT="${WORKDIR}/02_matam"
@@ -164,37 +164,37 @@ matam_assembly.py \
     --ref_db '/work/matam_db_138_2/${DB_PREFIX_NAME}' \
     --out_dir '${MATAM_CONT_OUT}' \
     --input_fastq '${CLIPPED_INTER_CONT}' \
-" || { echo "ERREUR: échec MATAM" >&2; exit 1; }
+" || { echo "ERROR: MATAM failed" >&2; exit 1; }
 
 SCAFFOLDS_FA="${MATAM_SCRATCH_OUT}/final_assembly.fa"
-[[ -s "${SCAFFOLDS_FA}" ]] || { echo "ERREUR: MATAM n'a produit aucun scaffold" >&2; exit 1; }
+[[ -s "${SCAFFOLDS_FA}" ]] || { echo "ERROR: MATAM produced no scaffolds" >&2; exit 1; }
 
 # =====================================================================
-# 4. QUANTIFICATION SALMON
+# 4. SALMON QUANTIFICATION
 # =====================================================================
 echo "---------------------------------------------------------------------"
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ÉTAPE 3] Quantification Salmon Paired-End..."
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [STEP 3] Salmon Paired-End quantification..."
 
 SALMON_INDEX="${WORKDIR}/salmon_index"
 SALMON_OUT="${WORKDIR}/salmon_quant"
 
 salmon index -t "${SCAFFOLDS_FA}" -i "${SALMON_INDEX}" -k 31 --no-version-check \
-    || { echo "ERREUR: échec salmon index" >&2; exit 1; }
+    || { echo "ERROR: salmon index failed" >&2; exit 1; }
 
 salmon quant -i "${SALMON_INDEX}" -l A \
     -1 "${WORKDIR}/${SAMPLE}_clipped_R1.fastq" \
     -2 "${WORKDIR}/${SAMPLE}_clipped_R2.fastq" \
     -p "${THREADS}" --validateMappings --no-version-check -o "${SALMON_OUT}" --quiet \
-    || { echo "ERREUR: échec salmon quant" >&2; exit 1; }
+    || { echo "ERROR: salmon quant failed" >&2; exit 1; }
 
 # =====================================================================
-# 5. RÉCUPÉRATION DES RÉSULTATS
+# 5. RESULTS RETRIEVAL
 # =====================================================================
 echo "---------------------------------------------------------------------"
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ÉTAPE 4] Récupération des résultats finaux..."
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] [STEP 4] Retrieving final results..."
 cp -L "${SCAFFOLDS_FA}" "${OUT_DIR}/${SAMPLE}_PE_scaffolds.fasta"
 cp -L "${SALMON_OUT}/quant.sf" "${OUT_DIR}/${SAMPLE}_PE_abundance.tsv"
 
 echo "====================================================================="
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] JOB TERMINÉ AVEC SUCCÈS POUR ${SAMPLE}"
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] JOB COMPLETED SUCCESSFULLY FOR ${SAMPLE}"
 echo "====================================================================="
