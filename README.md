@@ -89,8 +89,6 @@ Rscript bin/16S_analysis.R
 
 Each step must be completed before submitting the next. Steps 1 and 4 run as SLURM Arrays. Step 6 runs locally (off-cluster).
 
-> ⚠️ **Since the paired-end rewrite, `16S_MATAM.slurm` no longer self-submits as an array.** The previous version detected the number of samples in `data/raw/` and re-submitted itself automatically with the right `--array` range; the current script reads `${SLURM_ARRAY_TASK_ID}` directly and has no fallback. Submitting it with a bare `sbatch bin/16S_MATAM.slurm` (no `--array`) will fail immediately with an "unbound variable" error (`set -u`). You must pass `--array=0-N` explicitly, where `N` is `(number of *_R1.fastq.gz files in data/raw/) - 1` (e.g. `--array=0-43` for 44 samples).
-
 ---
 
 ## Script descriptions
