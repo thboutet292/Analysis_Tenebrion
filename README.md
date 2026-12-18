@@ -124,7 +124,8 @@ This script performs three successive operations:
 
 **Adaptive indexing.** Indexing the reference database requires the `indexdb_rna` binary from SortMeRNA. The script first checks whether this binary is available in the main MATAM image. If not, it dynamically downloads a dedicated SortMeRNA container to run this operation.
 
-> ℹ️ This script still provides the MATAM `.sif` container used by every later step. The **reference database** it builds locally (SILVA SSURef NR95) is however no longer the one used in production — since the paired-end rewrite, Step 4 downloads a separately-built SILVA **138.2** database from S3 (see Step 3b) rather than reading a local path.
+> ℹ️ This script still provides the MATAM `.sif` container used by every later step. The **reference database** it builds locally (SILVA SSURef NR95) is however no longer the one used in production
+> Step 4 downloads a separately-built SILVA **138.2** database from S3 (see Step 3b) rather than reading a local path.
 
 ---
 
