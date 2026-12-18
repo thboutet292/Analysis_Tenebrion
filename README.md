@@ -51,7 +51,7 @@ The entire pipeline is designed to run on an **HPC computing cluster** via the *
 │   ├── build_matam_silva138_2.slurm # Step 3b — Build SILVA 138.2 NR99 MATAM DB and push it to S3
 │   ├── 16S_MATAM.slurm         # Step 4 — Hybrid production pipeline (paired-end)
 │   ├── assign_taxo_MATAM.R     # Step 5 — Taxonomic assignment (DADA2/SILVA)
-│   └── 16S_analysis.R          # Step 6 — Diversity analysis and visualisation
+│   └── 16S_analysis.R          # Step 6 — Diversity analysis, figures and taxonomic catalogue
 │
 ├── containers/                 # Singularity images (.sif)
 ├── data/
@@ -67,7 +67,8 @@ The entire pipeline is designed to run on an **HPC computing cluster** via the *
     ├── qc/                     # FastQC and MultiQC reports
     ├── MATAM_PE_FINAL/         # MATAM scaffolds + Salmon abundance table (paired-end run — ⚠ see note below)
     ├── 16S/
-    │   └── 16S_figure/         # Diversity plots (Step 6 output)
+    │   └── 16S_figure_print/   # Print-ready figures, .eps + .svg (Step 6 output)
+    ├── Taxonomic_Catalogue_Replicates_Species/  # Excel catalogue 16S vs Shotgun + summary tables (Step 6 output)
     └── all_matam_salmon_qiime_like_table_counts_wSpecies.tsv  # Final table (Step 5 output)
 ```
 
@@ -181,59 +182,78 @@ The script takes as input the compiled sequence table produced by Salmon (`all_m
 
 ---
 
-### Step 6 — `16S_analysis.R`: Diversity analysis and visualisation
+### Step 6 — `16S_analysis.R`: Diversity analysis, figures and taxonomic catalogue
 
-**Objective:** Characterise the gut microbial communities of *T. molitor* across developmental stages (larvae → adults) against their rearing substrate, and produce the full set of analysis figures at Genus level (occasionally broken down to Species).
+**Objective:** Characterise the gut microbiota of *T. molitor* across its developmental cycle (tiny larvae → mature adults) against the rearing substrate, and produce every publication figure and summary table of the 16S part, at genus level (phylum to species for the catalogue and tables). The script also compares the 16S catalogue with the Shotgun (Kraken2) profiles.
 
-The script takes as input the QIIME2-like table produced at Step 5 and the metadata file (`data/16S/metadata.tsv`), and runs through 15 blocks (0–14):
+**Inputs** (paths are relative to the project root set by `setwd()` at the top of the script):
 
-**Setup and shared helpers (Blocks 0–1).** Packages, file paths and the output directory (`results/16S/16S_figure/`) are declared once. Reusable helper functions factor out logic that used to be duplicated across the script: `normaliser_100()` / `normaliser_avec_condition()` (relative-abundance conversion + metadata join), `construire_palette_taxo()` (consistent taxon colouring), `sauver_figure()` (standardised PNG/SVG export), `preparer_barplot_data()` / `creer_barplot()` (Top-N + "Others" stacked barplots), `creer_quadrant_plot()` / `calculer_core_scatter()` (Prevalence/Abundance core-microbiome classification), and `creer_mirror_plot()` (a single parameterised function driving both two-group comparison figures in Blocks 13–14).
+| Input | Content |
+|---|---|
+| `results/all_matam_salmon_qiime_like_table_HYBRIDE.tsv` | QIIME2-like count table from Step 5 (rows = full taxonomy strings, columns = samples) |
+| `data/16S/metadata.tsv` | Sample metadata (`sample-id`, `condition`) |
+| `data/SHOTGUN/KRAKEN2/kraken2_table_counts_pluspfp.tsv` | Kraken2 count table, used only for the Excel catalogue (Section 13). If it is missing, the Shotgun sheets are left out |
+| `data/16S/2026-Taille microbiote.xlsx` | qPCR bacterial load (`Log 10` column), used only for the `Load_bacterial` figure (Section 11). If it is missing, that figure is skipped with a warning |
 
-**Data loading and harmonisation (Block 2).** The count table is read robustly (handling the `#OTU ID` QIIME2 header). Taxonomic ranks are extracted by regex from SILVA strings (`d__`, `p__`, ..., `s__`), and chloroplast/mitochondrial contaminants are filtered out. Sample and condition codes are translated to publication-ready English labels, and the developmental chronology (larvae → pupae → beetles, with the raw and final substrates as environmental anchors) is declared as an ordered factor.
+**Figure format.** Every figure is sized for print (one column = 78 mm, two columns = 165 mm; Arial 7–9 pt; line widths given in pt) and saved twice: an `.eps` (cairo) and an `.svg` with editable text. Titles are switched off by default (`INCLUDE_TITLES <- FALSE`), because the legends go in the manuscript. The script warns when a figure is wider than 165 mm or when Arial is not installed (Linux).
 
-**Alpha and beta diversity (Block 3).** The Shannon index is computed per sample on raw Genus-level counts (`vegan::diversity`). Bray-Curtis dissimilarity is computed within each developmental stage from 100 %-normalised abundances, both as a per-stage mean ± SD and as each sample's mean dissimilarity to its own replicates.
+The script has 15 sections (0–14):
 
-**Statistical export (Block 4).** Per-stage Shannon and Bray-Curtis values are written to `Valeurs_Shannon_BrayCurtis.tsv`.
+**Settings and shared code (Sections 0–2).** Section 0 loads the packages and sets the input and output paths and the print settings (widths, font sizes, pt-to-ggplot conversions). Section 1 maps the French sample and stage codes to the English labels used in the figures (e.g. `Pre1` → `TL1`, `Larve_S1` → `Larvae_L1 (14 mg)`, `Adulte` → `Mature_adults`), along with the Shotgun library → stage map, the stage groups (insect stages, larval stages, ordination set) and the stage colour palette. Section 2 holds the shared functions: a robust QIIME2-like reader that finds the `#OTU ID` header line, rank extraction for Kraken2 strings, 100 % normalisation (with or without the stage added back), within-stage Bray-Curtis, figure export (`save_figure()`), outlining EPS text with Ghostscript, the common `theme_publication()` and the genus palette (fixed greys for `Others` and `Unassigned`).
 
-**Global composition barplot (Block 5).** A single faceted stacked barplot (Top 14 genera, one bar per biological replicate, faceted by developmental stage) shows compositional variability across every replicate, insect stage and substrate together.
+**Data loading (Section 3).** The 16S table is read and converted to long format. Chloroplast and mitochondrial sequences are removed, and Phylum → Species are extracted from the `p__` … `s__` prefixes. The taxonomy is kept exactly as written by SILVA 138.2 for all figures (empty ranks become `Unassigned`). Taxonomic harmonisation is only applied to the catalogue in Section 12.
 
-**Larval core microbiome (Blocks 6–7).** For the five feeding larval instars, a Top-13 stacked barplot shows mean composition per stage, and a Prevalence (≥75 %) vs Abundance quadrant plot classifies genera into *Strict/High Shared Microbiota* vs *Others genera*.
+**Alpha and beta diversity (Section 4).** The Shannon index is computed per sample on genus-level counts (`vegan::diversity`) and summarised per stage (mean ± SD). Bray-Curtis dissimilarity between the replicates of each stage (all pairwise distances, genus level, `Unassigned` excluded) is summarised the same way. Both are written to `Valeurs_Shannon_BrayCurtis.tsv`.
 
-**Intra-stage fidelity matrices (Block 8).** For the three most biologically sensitive stages (Tiny_Larvae, Pupae, Young_Beetles), heatmaps show per-replicate abundance for genera present in at least 3 of 4 replicates, stacked into one combined figure (`Genome_heterogeneous`).
+**Global genus barplot (Section 5).** This is a stacked barplot with one bar per replicate, faceted by stage, covering the raw substrate and the nine insect stages. The 14 most abundant genera are coloured and the remaining genera are pooled as `Others`.
 
-**Adult core microbiome (Block 9).** The same Prevalence/Abundance quadrant classification (Block 7's logic, reused) is applied to the Beetles stage alone.
+**Larval genus barplot (Section 6).** This barplot shows the mean composition of each of the five feeding larval stages (Microlarvae → Larvae L4). It keeps the top 13 genera with a mean of at least 1 %.
 
-**Ordination (Block 10).** A Hellinger-transformed PCA (`vegan::rda`) is run on the whole insect cycle plus the raw substrate, avoiding the double-zero bias of raw compositional data and dampening the influence of dominant taxa.
+**Prevalence/abundance quadrants (Section 7).** Genera with a mean abundance of at least 0.01 % are plotted by prevalence (x, power-1.5 scale) against mean relative abundance (y, log10). Each genus is classed as *Strict shared microbiota* (100 % prevalence), *Highly shared microbiota* (≥ 75 %) or *Other genera*. The script draws this plot for the 20 larval samples and for the mature adults, then combines the two panels: stacked (A/B) for the article and side by side for slides.
 
-**Intra-genus species resolution (Block 11).** For the pooled larval stages, each larval stage individually (Microlarvae → W4), and Beetles, the most abundant genera (Top 8–10) are broken down into their constituent species (or "Unclassified (sp.)"/"Other identified species"), assessing the taxonomic resolution achieved by MATAM/SILVA.
+**Heatmaps of the most variable stages (Section 8).** One greyscale heatmap per stage (replicates × genera) is drawn for Tiny larvae, Pupae and Young adults. Only genera found in at least 3 of the 4 replicates are shown. The heatmaps are stacked into one single-column figure (78 mm) with a shared colour bar.
 
-**Hierarchical clustering (Block 12).** On the same PC1–PC2 Hellinger space used in Block 10, Ward.D2 clustering is performed, with an Elbow (WSS) plot to support the choice of cluster number (k = 3 by default); cluster membership is exported to TSV alongside a dendrogram coloured by developmental stage.
+**PCoA and dendrograms (Section 9).** The PCoA (`vegan::wcmdscale`) is computed on Bray-Curtis dissimilarities between samples (genus relative abundances, `Unassigned` excluded) for the raw substrate and all insect stages. PCoA2 is flipped so that the larvae are on top. From the same ordination, two UPGMA dendrograms (Manhattan distance, average linkage, cut into `N_CLUSTERS = 4` groups) are built: one on all PCoA axes, and one on axes 1 and 2 only (colour and black-and-white versions). The sample-to-cluster assignments are exported as TSV files.
 
-**Mirror plots (Blocks 13–14).** Two "mirrored spine" barplots — larvae vs Beetles, and larvae vs Raw_Substrate — compare a curated genus list between the two groups, showing mean relative abundance ± standard error together with a Benjamini-Hochberg–corrected Wilcoxon rank-sum test per genus. Both figures are produced by the same `creer_mirror_plot()` function (Block 1), parameterised by group, colour and genus list.
+**Mirror plots (Section 10).** The 20 larval samples are compared with the mature adults, then with the raw substrate, over a curated list of genera. Bars show mean relative abundance ± SE on each side of a central genus corridor. The stars come from a Wilcoxon rank-sum test per genus with Benjamini-Hochberg correction (* p < 0.05, ** p < 0.01). Both plots are drawn by the same `plot_mirror()` function and also combined into an A/B figure (stacked and side by side).
 
-**Output figures** (saved to `results/16S/16S_figure/`):
+**Diversity and bacterial load along development (Section 11).** This is a two-panel black-and-white figure. The top panel shows Shannon (left axis) and within-stage Bray-Curtis (right axis; computed on square-root abundances, `BRAY_ON_SQRT <- TRUE`). The bottom panel shows the relative bacterial load measured by qPCR (log10 bacterial 16S copies / *T. molitor* GAPDH). The significance letters are set by hand at the top of the section (`LETTERS_SHANNON`, `LETTERS_LOAD`), and the EPS text is converted to outlines.
+
+**Catalogue data, 16S and Shotgun (Section 12).** `harmonize_taxonomy()` reconciles the SILVA 138.2 and Kraken2 nomenclatures at family → phylum level. Some families are merged (e.g. Erwiniaceae/Yersiniaceae → Enterobacteriaceae, Leuconostocaceae → Lactobacillaceae), empty ranks are filled from the rank below (`Family_of_<Genus>`, …), and synonymous phyla are unified (Firmicutes/Mycoplasmatota → Bacillota, Proteobacteria → Pseudomonadota, …). Genera are left as they are; the genus merges are kept in the code, commented out. Species are written in full (`Genus epithet`). For the Shotgun table, only Bacteria and Archaea are kept. The script reports 16S samples that have no stage in the dictionary.
+
+**Excel catalogue (Section 13).** `Global_Summary_16S_vs_Shotgun.xlsx` has one 16S sheet and one Shotgun sheet per stage, plus three pooled 16S sheets (larval stages, all insect stages, insect stages + raw substrate). Each sheet lists every rank from Phylum to Species. The 16S sheets give the mean abundance, the number of replicates carrying the taxon (colour-coded green/yellow/orange/red for 4/3/2/1), one column per replicate and a total row. The Shotgun sheets give the abundance of the single library.
+
+**Summary tables (Section 14).** Two `gt` tables are produced in the same light style (Arial 8 pt, rules only at the top, under the header and at the bottom). The first gives the phylum composition per stage (larval stages, the larval mean, mature adults). The second gives the taxonomic richness per stage: number of MATAM sequences and number of distinct phyla → species, with a larval total and a whole-dataset row. Each table is written as TSV and PNG, then as vector SVG/EPS through a PDF printed by headless Chrome (`chromote`) and converted with Inkscape (or `pdftocairo`).
+
+**Outputs.** The figures are written to `results/16S/16S_figure_print/`, each as `.eps` + `.svg`:
 
 | File | Content |
 |---|---|
-| `Valeurs_Shannon_BrayCurtis.tsv` | Raw numerical table of alpha/beta diversity indices |
-| `Barplot_Global_16S.png` / `.svg` | Taxonomic composition per replicate, all stages + substrates |
-| `Larval_Microbiome_Means.png` | Mean larval core microbiome (Genus) |
-| `Larval_Microbiome_Quadrants.png` / `.svg` | Prevalence/Abundance quadrants, larvae |
-| `Genome_heterogeneous.png` / `.svg` | Intra-stage fidelity matrices (Tiny_Larvae, Pupae, Young_Beetles) |
-| `Adult_Microbiome_Quadrants.png` / `.svg` | Prevalence/Abundance quadrants, Beetles |
-| `PCA_microbiote.png` | Hellinger-transformed PCA (insect cycle + raw substrate) |
-| `PCA_Equivalent_Clustering_Elbow_Plot.png` | Elbow (WSS) plot for the optimal number of clusters |
-| `PCA_Equivalent_Clustering_Dendrogram.png` | Ward.D2 hierarchical clustering dendrogram |
-| `PCA_Equivalent_Clustering_Clusters_Composition.tsv` | Sample-to-cluster assignment table |
-| `Taxonomic_Resolution_Average_Larvae.png` / `.svg` | Intra-genus species resolution, all larval stages pooled |
-| `Taxonomic_Resolution_Microlarvae.png` / `.svg` | Intra-genus species resolution, Microlarvae (7 mg) |
-| `Taxonomic_Resolution_Larvae_W1.png` / `.svg` | Intra-genus species resolution, Larvae W1 (14 mg) |
-| `Taxonomic_Resolution_Larvae_W2.png` / `.svg` | Intra-genus species resolution, Larvae W2 (40 mg) |
-| `Taxonomic_Resolution_Larvae_W3.png` / `.svg` | Intra-genus species resolution, Larvae W3 (65 mg) |
-| `Taxonomic_Resolution_Larvae_W4.png` / `.svg` | Intra-genus species resolution, Larvae W4 (100 mg) |
-| `Taxonomic_Resolution_Adults.png` / `.svg` | Intra-genus species resolution, Beetles |
-| `Comparison_Mirror_Plot_Spine.png` / `.svg` | Mirror plot — larvae vs Beetles (mean ± SE, Wilcoxon FDR) |
-| `Comparison_Mirror_Plot_Spine_Substrate.png` / `.svg` | Mirror plot — larvae vs Raw_Substrate (mean ± SE, Wilcoxon FDR) |
+| `Valeurs_Shannon_BrayCurtis.tsv` | Shannon and within-stage Bray-Curtis per stage (mean ± SD) |
+| `Barplot_Global_16S` | Genus composition per replicate, raw substrate + all insect stages |
+| `Larval_Microbiome_Means` | Mean genus composition of the five larval stages |
+| `Larval_Microbiome_Quadrants` | Prevalence/abundance quadrants, larvae |
+| `Adult_Microbiome_Quadrants` | Prevalence/abundance quadrants, mature adults |
+| `Microbiome_Quadrants_Larvae_Adults_AB` / `_AB_side` | Both quadrant plots combined (stacked / side by side) |
+| `Genome_heterogeneous` | Genus heatmaps of Tiny larvae, Pupae and Young adults (78 mm) |
+| `PCoA_BrayCurtis_16S_Plot` | Bray-Curtis PCoA, raw substrate + insect stages |
+| `PCoA_BrayCurtis_16S_Dendrogram` | UPGMA dendrogram on all PCoA axes |
+| `PCoA_BrayCurtis_16S_Clusters_Composition.tsv` | Sample-to-cluster table for the dendrogram above |
+| `Dendrogram_PCoA2D_Manhattan_Average_16S` / `_NB` | UPGMA dendrogram on PCoA axes 1–2 (colour / black and white) |
+| `Dendrogram_PCoA2D_Manhattan_Average_16S_Clusters.tsv` | Sample-to-cluster table for the 2D dendrogram |
+| `Comparison_Mirror_Plot_Spine` | Mirror plot, larvae vs mature adults |
+| `Comparison_Mirror_Plot_Spine_Substrate` | Mirror plot, larvae vs raw substrate |
+| `Comparison_Mirror_Plots_AB` / `_AB_side` | Both mirror plots combined (stacked / side by side) |
+| `Load_bacterial` | Shannon, Bray-Curtis and qPCR bacterial load along development |
+
+The catalogue and the tables are written to `results/Taxonomic_Catalogue_Replicates_Species/`:
+
+| File | Content |
+|---|---|
+| `Global_Summary_16S_vs_Shotgun.xlsx` | 16S vs Shotgun taxonomic catalogue, per stage and pooled, Phylum → Species |
+| `Table_Phyla_16S_Individual_Samples` (`.tsv`, `.png`, `.svg`, `.eps`) | Phylum composition per stage |
+| `Taxonomic_Richness_Summary_Unified.tsv` | Number of sequences and distinct taxa per rank and stage (raw labels) |
+| `Taxonomic_Richness_Table_Unified` (`.png`, `.svg`, `.eps`) | Formatted version of the richness table |
 
 ---
 
@@ -276,13 +296,16 @@ Raw data (FASTQ)
 [5c] Export             .rds dictionary + QIIME2 .tsv table
         |
         v
-[6a] Harmonisation      Taxonomic corrections + plastid filtering
+[6a] Loading           Plastid filtering, rank extraction, English stage/sample labels
         |
         v
 [6b] α/β Diversity      Shannon per sample + Bray-Curtis between replicates
         |
         v
-[6c] Visualisation      Barplots, quadrants, PCA, Ward.D2 clustering, mirror plots (Wilcoxon+FDR)
+[6c] Figures            Barplots, quadrants, heatmaps, Bray-Curtis PCoA + UPGMA dendrograms,
+        |               mirror plots (Wilcoxon+FDR), diversity + qPCR bacterial load
+        v
+[6d] Catalogue          Taxonomy harmonisation, Excel catalogue 16S vs Shotgun, phylum + richness tables
 ```
 
 ---
@@ -294,7 +317,8 @@ Raw data (FASTQ)
 - **rclone** (module `rclone/1.55.1`) configured with an S3 remote (`s3_uca`) pointing to the `lmge-tenebrion` bucket — same remote as the Shotgun pipeline — used to publish (Step 3b) and then pull (Step 4, per array task) the pre-built SILVA 138.2 NR99 MATAM database at `resources/matam_db_138_2_official`
 - Modules available on the cluster: `fastqc/0.11.7`, `MultiQC/1.7`, `python/3.7.1`, `gcc/4.8.4`, `gcc/8.1.0`
 - **Conda** environment (version 23.3.1) including Salmon 1.10.2
-- **R** with packages: `dada2`, `dplyr`, `tidyr`, `readr`, `parallel` (Step 5) and `ggplot2`, `vegan`, `tibble`, `stringr`, `forcats`, `colorspace`, `patchwork`, `ggrepel`, `scales`, `ggdendro` (Step 6; `ggdendro` is auto-installed by the script if missing)
+- **R** with packages: `dada2`, `dplyr`, `tidyr`, `readr`, `parallel` (Step 5) and `ggplot2`, `vegan`, `tibble`, `stringr`, `forcats`, `colorspace`, `patchwork`, `ggrepel`, `scales`, `ggdendro`, `svglite`, `openxlsx`, `readxl`, `gt`, `webshot2`, `chromote` (Step 6)
+- For Step 6 (local machine): the **Arial** font, **Ghostscript** (EPS text outlining), **Chrome/Chromium** (used by `gt`/`chromote` for the tables) and **Inkscape** or **poppler-utils** (`pdftocairo`) for the vector tables. If any of these is missing, the script gives a warning and skips only the affected export
 - SILVA v138.2 reference databases (`toGenus_trainset.fa.gz` and `assignSpecies.fa.gz`) in `data/16S/SILVA/` (used by DADA2 in Step 5 — distinct from the MATAM assembly database above)
 - Metadata file (`data/16S/metadata.tsv`) with columns `sample-id` and `condition`
 - Internet/S3 access from compute nodes for downloading SILVA, Singularity images, and the MATAM database
