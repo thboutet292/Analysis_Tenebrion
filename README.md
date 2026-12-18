@@ -156,10 +156,6 @@ The script chains four sub-steps:
 
 **Probabilistic quantification (Salmon, paired-end).** Salmon indexes the assembled scaffolds, then maps the original cleaned R1/R2 reads back against them in true paired mode (`-1`/`-2`, `-l A`, `--validateMappings`). The **Expectation-Maximization (EM)** algorithm resolves reads mapping ambiguously to several closely related scaffolds, producing the final per-sample abundance table (`quant.sf` → `<sample>_PE_abundance.tsv`).
 
-> ⚠️ **Dropped dereplication step.** The header comment of `16S_MATAM.slurm` still lists USEARCH as a tool and "dereplication" as part of the goal, but no `usearch` call remains in the script body (nor the corresponding `module load`) — the Tools table above has been updated to reflect the script as it actually runs. Deduplicating identical reads while keeping R1/R2 pairs linked is non-trivial, which is presumably why it was dropped for the paired-end rewrite, but two things are worth checking: (1) whether this was intentional or an oversight, and (2) whether feeding MATAM's SGA assembler the *full*, non-dereplicated read set noticeably increases its runtime/memory footprint compared to the old dereplicated single-end input, on samples with high PCR duplication.
->
-> ⚠️ **Downstream compatibility.** This script now writes to `results/MATAM_PE_FINAL/<sample>/` with files named `<sample>_PE_scaffolds.fasta` / `<sample>_PE_abundance.tsv`, whereas `bin/16S_export_results.py` (which compiles every sample's scaffolds + abundances into one master table before Step 5) still hardcodes the old `results/PRODUCTION_HYBRID/` path and the old `<sample>_scaffolds.fasta` / `<sample>_abundance_salmon.tsv` file names. Until that script is updated to match, it will find no samples and produce an empty export.
-
 ---
 
 ### Step 5 — `assign_taxo_MATAM.R`: Taxonomic assignment
